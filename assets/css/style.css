@@ -91,7 +91,8 @@ body {
         radial-gradient(900px 520px at 88% -8%, var(--desk-glow), transparent 62%),
         radial-gradient(720px 480px at 0% 100%, var(--desk-glow), transparent 65%);
     background-size: 22px 22px, auto, auto;
-    background-attachment: fixed;
+    /* No background-attachment: fixed — it forces a full background repaint
+       on every scroll frame, which is the classic cause of scroll jank. */
     transition: background-color 0.35s ease, color 0.35s ease;
     cursor: url("./cursor/default.cur"), default;
 }
@@ -271,6 +272,9 @@ button:focus-visible {
     align-self: flex-end;
     display: flex;
     align-items: flex-end;
+    /* Reserve the active tab's height so switching tabs while scrolling
+       never changes the bar height and shoves the panel down/up. */
+    height: 41px;
     gap: 4px;
 }
 
@@ -290,7 +294,7 @@ button:focus-visible {
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
-    transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, height 0.2s ease;
+    transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
 
 .tab i {
@@ -680,8 +684,10 @@ html:not(.dark) .change-theme .ri-moon-clear-line {
 }
 
 @keyframes status-pulse {
+    /* transform/opacity only — animating box-shadow repaints every frame. */
     50% {
-        box-shadow: 0 0 0 6px transparent;
+        opacity: 0.55;
+        transform: scale(1.35);
     }
 }
 
@@ -1464,6 +1470,7 @@ html:not(.dark) .change-theme .ri-moon-clear-line {
         order: 3;
         flex: 1 1 100%;
         width: 100%;
+        height: 40px;
         gap: 3px;
     }
 

@@ -91,6 +91,7 @@
     .map(tab => document.querySelector(tab.getAttribute('href')))
     .filter(Boolean);
   let pinnedHash = null;
+  let lastActiveHash = null;
 
   function setActiveTab() {
     if (!tabs.length || !sections.length) return;
@@ -117,6 +118,11 @@
 
       currentHash = `#${bestId}`;
     }
+
+    // Nothing changed — skip the DOM writes so scrolling doesn't invalidate
+    // style/layout every frame (the reads above already happened).
+    if (currentHash === lastActiveHash) return;
+    lastActiveHash = currentHash;
 
     tabs.forEach(tab => {
       const isActive = tab.getAttribute('href') === currentHash;
@@ -170,17 +176,36 @@
   const scrollBtn = document.getElementById('croll-to-top');
   const scrollText = scrollBtn ? scrollBtn.querySelector('.text') : null;
 
+  // scrollHeight is cached: reading it after style writes forces a sync
+  // layout every frame. Invalidate only on resize / content load.
+  let cachedScrollHeight = 0;
+  let lastPercent = -1;
+  let lastBtnVisible = null;
+
+  function measureScroll() {
+    cachedScrollHeight = document.documentElement.scrollHeight;
+    lastPercent = -1;
+  }
+
   function updateScroll() {
     if (!scrollBtn) return;
 
     const scrollY = window.scrollY;
-    const total = document.documentElement.scrollHeight;
+    const total = cachedScrollHeight || document.documentElement.scrollHeight;
     const view = window.innerHeight;
-    const percent = total > view ? Math.min(100, Math.max(0, (scrollY / (total - view)) * 100)) : 0;
+    const percent = total > view ? Math.round(Math.min(100, Math.max(0, (scrollY / (total - view)) * 100))) : 0;
+    const btnVisible = scrollY > 140;
 
-    if (scrollText) scrollText.textContent = String(Math.round(percent));
-    scrollBtn.style.setProperty('--p', `${percent.toFixed(1)}%`);
-    scrollBtn.style.display = scrollY > 140 ? 'grid' : 'none';
+    // Only touch the DOM (conic ring repaint + text) when the value changes.
+    if (percent !== lastPercent) {
+      lastPercent = percent;
+      if (scrollText) scrollText.textContent = String(percent);
+      scrollBtn.style.setProperty('--p', `${percent}%`);
+    }
+    if (btnVisible !== lastBtnVisible) {
+      lastBtnVisible = btnVisible;
+      scrollBtn.style.display = btnVisible ? 'grid' : 'none';
+    }
   }
 
   if (scrollBtn) {
@@ -196,8 +221,9 @@
     if (scrollTicking) return;
     scrollTicking = true;
     window.requestAnimationFrame(() => {
-      updateScroll();
+      // Reads (rects/scrollY) before writes — the reverse forces sync layout.
       setActiveTab();
+      updateScroll();
       scrollTicking = false;
     });
     window.clearTimeout(scrollEndTimer);
@@ -205,7 +231,11 @@
   }
 
   window.addEventListener('scroll', handleScroll, { passive: true });
-  window.addEventListener('resize', handleScroll);
+  window.addEventListener('resize', () => {
+    measureScroll();
+    handleScroll();
+  });
+  window.addEventListener('load', measureScroll);
 
   // Real-time clock
   class RealTime {
@@ -365,6 +395,7 @@
       item.append(dot, name, pct);
       list.appendChild(item);
     });
+    measureScroll();
   }
 
   function renderGithubStatsError(root) {
@@ -378,6 +409,7 @@
     item.className = 'gh-empty';
     item.textContent = 'Couldn\'t load live GitHub stats right now. Try again later.';
     list.appendChild(item);
+    measureScroll();
   }
 
   async function fetchGithubStats(user) {
@@ -491,10 +523,71 @@
     }
   }
 
+  // The fullscreen fixed canvas redraws every frame; pause it while the
+  // user is scrolling (and when the tab is hidden) so it can't compete
+  // with the scroll compositor — that competition is visible as jank.
+  let sakuraPaused = false;
+  let sakuraResumeTimer;
+  let sakuraLastDraw = 0;
+  let sakuraCanvas = null;
+  let sakuraCtx = null;
+  let sakuraPetals = [];
+
+  function animateSakura(now) {
+    if (!sakuraActive || sakuraPaused || document.hidden) {
+      sakuraAnimationId = null;
+      return;
+    }
+    sakuraAnimationId = requestAnimationFrame(animateSakura);
+    // Petals drift slowly; ~30fps looks the same and halves the repaint cost.
+    if (now - sakuraLastDraw < 33) return;
+    sakuraLastDraw = now;
+
+    sakuraCtx.clearRect(0, 0, sakuraCanvas.width, sakuraCanvas.height);
+    sakuraPetals.forEach(petal => {
+      petal.update();
+      petal.draw(sakuraCtx);
+    });
+  }
+
+  function runSakura() {
+    if (!sakuraActive || sakuraAnimationId || sakuraPaused || document.hidden) return;
+    sakuraLastDraw = 0;
+    sakuraAnimationId = requestAnimationFrame(animateSakura);
+  }
+
+  function stopSakuraLoop() {
+    if (sakuraAnimationId) cancelAnimationFrame(sakuraAnimationId);
+    sakuraAnimationId = null;
+  }
+
+  window.addEventListener('scroll', () => {
+    if (!sakuraActive) return;
+    sakuraPaused = true;
+    stopSakuraLoop();
+    window.clearTimeout(sakuraResumeTimer);
+    sakuraResumeTimer = window.setTimeout(() => {
+      sakuraPaused = false;
+      runSakura();
+    }, 200);
+  }, { passive: true });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopSakuraLoop();
+    else runSakura();
+  });
+
+  window.addEventListener('resize', () => {
+    if (!sakuraCanvas) return;
+    sakuraCanvas.width = window.innerWidth;
+    sakuraCanvas.height = window.innerHeight;
+  });
+
   function startSakura() {
     if (sakuraActive) return;
 
     sakuraActive = true;
+    sakuraPaused = false;
     const canvas = document.createElement('canvas');
     canvas.id = 'canvas_sakura';
     canvas.width = window.innerWidth;
@@ -508,27 +601,24 @@
     });
     document.body.appendChild(canvas);
 
-    const ctx = canvas.getContext('2d');
-    const petals = Array.from({ length: 10 }, () => new SakuraPetal());
+    sakuraCanvas = canvas;
+    sakuraCtx = canvas.getContext('2d');
+    sakuraPetals = Array.from({ length: 10 }, () => new SakuraPetal());
 
-    function animate() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      petals.forEach(petal => {
-        petal.update();
-        petal.draw(ctx);
-      });
-      sakuraAnimationId = requestAnimationFrame(animate);
-    }
-
-    animate();
+    runSakura();
   }
 
   function toggleSakura() {
     if (sakuraActive) {
       const canvas = document.getElementById('canvas_sakura');
       if (canvas) canvas.remove();
-      cancelAnimationFrame(sakuraAnimationId);
+      window.clearTimeout(sakuraResumeTimer);
+      stopSakuraLoop();
       sakuraActive = false;
+      sakuraPaused = false;
+      sakuraCanvas = null;
+      sakuraCtx = null;
+      sakuraPetals = [];
       return;
     }
 

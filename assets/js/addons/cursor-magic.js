@@ -1,9 +1,14 @@
 !function () {
+  // Skip entirely where it costs the most: touch scrolling (glows would
+  // spawn on every touchmove while scrolling) and reduced-motion users.
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    || window.matchMedia('(pointer: coarse)').matches) return;
+
   const style = document.createElement('style');
   style.textContent = `
     :root{--glow-rgb:239 42 201}
-    .glow-point{position:absolute;width:5px;height:5px;border-radius:999px;background:rgb(var(--glow-rgb));box-shadow:0 0 1.35rem .65rem rgb(var(--glow-rgb)/.82);pointer-events:none;z-index:999999;mix-blend-mode:screen;animation:glow-point-out 420ms ease-out forwards}
-    .star{position:absolute;z-index:999999;color:white;font-size:1rem;line-height:1;animation-duration:1500ms;animation-fill-mode:forwards;pointer-events:none;text-shadow:0 0 1rem currentColor;mix-blend-mode:screen}
+    .glow-point{position:absolute;width:5px;height:5px;border-radius:999px;background:rgb(var(--glow-rgb));box-shadow:0 0 .6rem .3rem rgb(var(--glow-rgb)/.55);pointer-events:none;z-index:999999;animation:glow-point-out 420ms ease-out forwards}
+    .star{position:absolute;z-index:999999;color:white;font-size:1rem;line-height:1;animation-duration:1500ms;animation-fill-mode:forwards;pointer-events:none;text-shadow:0 0 1rem currentColor}
     @keyframes glow-point-out{0%{opacity:.95;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-50%) scale(.18)}}
     @keyframes fall-1{0%{transform:translate(0,0) rotateX(45deg) rotateY(30deg) rotateZ(0) scale(.25);opacity:0}5%{transform:translate(10px,-10px) rotateX(45deg) rotateY(30deg) rotateZ(0) scale(1);opacity:1}100%{transform:translate(25px,200px) rotateX(180deg) rotateY(270deg) rotateZ(90deg) scale(1);opacity:0}}
     @keyframes fall-2{0%{transform:translate(0,0) rotateX(-20deg) rotateY(10deg) scale(.25);opacity:0}10%{transform:translate(-10px,-5px) rotateX(-20deg) rotateY(10deg) scale(1);opacity:1}100%{transform:translate(-10px,160px) rotateX(-90deg) rotateY(45deg) scale(.25);opacity:0}}
@@ -67,7 +72,7 @@
 
   function createGlow(from, to) {
     const distance = calcDistance(from, to);
-    const quantity = Math.max(Math.floor(distance / config.maximumGlowPointSpacing), 1);
+    const quantity = Math.min(Math.max(Math.floor(distance / config.maximumGlowPointSpacing), 1), 12);
     const stepX = (to.x - from.x) / quantity;
     const stepY = (to.y - from.y) / quantity;
 
@@ -85,8 +90,7 @@
     last.mousePosition = position;
   }
 
-  function handleMove(event) {
-    const point = event.touches ? event.touches[0] : event;
+  function handleMove(point) {
     const position = { x: point.pageX, y: point.pageY };
 
     if (last.mousePosition.x === 0 && last.mousePosition.y === 0) {
@@ -106,7 +110,20 @@
     updateLastMousePosition(position);
   }
 
-  window.addEventListener('mousemove', handleMove, { passive: true });
-  window.addEventListener('touchmove', handleMove, { passive: true });
+  // Coalesce mousemove (high-polling mice fire far more often than frames)
+  // into one spawn per frame; no touchmove listener — spawning glow DOM
+  // nodes during a touch scroll is a direct cause of scroll jank.
+  let moveQueued = false;
+  let queuedPoint = null;
+  window.addEventListener('mousemove', event => {
+    queuedPoint = event;
+    if (moveQueued) return;
+    moveQueued = true;
+    requestAnimationFrame(() => {
+      moveQueued = false;
+      if (queuedPoint) handleMove(queuedPoint);
+      queuedPoint = null;
+    });
+  }, { passive: true });
   document.body.addEventListener('mouseleave', () => updateLastMousePosition(originPosition));
 }();
