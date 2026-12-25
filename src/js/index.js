@@ -288,7 +288,7 @@
     $textarea.remove();
   });
 
-  // GitHub stats (live from the public GitHub API, cached for a few minutes)
+  // GitHub stats (fetched via Vercel Serverless Function, cached in sessionStorage)
   const LANGUAGE_COLORS = {
     JavaScript: '#f1e05a',
     TypeScript: '#3178c6',
@@ -412,40 +412,14 @@
     measureScroll();
   }
 
-  async function fetchGithubStats(user) {
-    const headers = { Accept: 'application/vnd.github+json' };
-    const base = `https://api.github.com/users/${encodeURIComponent(user)}`;
-    const [profileResponse, reposResponse] = await Promise.all([
-      fetch(base, { headers }),
-      fetch(`${base}/repos?per_page=100&sort=updated`, { headers })
-    ]);
-
-    if (!profileResponse.ok) throw new Error(`GitHub user request failed (${profileResponse.status})`);
-    if (!reposResponse.ok) throw new Error(`GitHub repos request failed (${reposResponse.status})`);
-
-    const profile = await profileResponse.json();
-    const repos = await reposResponse.json();
-    const repoList = Array.isArray(repos) ? repos : [];
-
-    const stars = repoList.reduce((sum, repo) => sum + (Number(repo.stargazers_count) || 0), 0);
-    const counts = new Map();
-    repoList.forEach(repo => {
-      if (repo.fork || !repo.language) return;
-      counts.set(repo.language, (counts.get(repo.language) || 0) + 1);
+  async function fetchGithubStats() {
+    const response = await fetch('/api/github-stats', {
+      headers: { Accept: 'application/json' }
     });
 
-    const languages = Array.from(counts, ([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-      .slice(0, 6);
+    if (!response.ok) throw new Error(`GitHub stats request failed (${response.status})`);
 
-    return {
-      tiles: {
-        repos: Number(profile.public_repos) || 0,
-        stars,
-        followers: Number(profile.followers) || 0
-      },
-      languages
-    };
+    return response.json();
   }
 
   function initGithubStats() {
@@ -464,7 +438,7 @@
       return;
     }
 
-    fetchGithubStats(user)
+    fetchGithubStats()
       .then(data => {
         writeStatsCache(cacheKey, data);
         renderGithubStats(root, data);
